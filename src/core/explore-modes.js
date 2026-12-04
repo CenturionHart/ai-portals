@@ -23,7 +23,7 @@ export const OVERRIDES = {
 };
 
 export const MODE_INFO = {
-  fly: { name: 'Flying', keys: 'WASD to fly · mouse to look · Space up · C down · Shift faster', touch: 'Left stick to fly · drag to look · ▲ ▼ up and down' },
+  fly: { name: 'Flying', keys: 'WASD to fly · mouse to look · Space up · C down (onto the ground to land) · Shift faster · V to land', touch: 'Left stick to fly · drag to look · ▲ ▼ up and down · ✈ to land' },
   walk: { name: 'On foot', keys: 'WASD to walk · mouse to look · Space to jump · Shift to run · V to fly', touch: 'Left stick to walk · drag to look · ▲ to jump · ✈ to fly' },
   swim: { name: 'Swimming', keys: 'WASD to swim · mouse to look · Space up · C down · Shift faster', touch: 'Left stick to swim · drag to look · ▲ ▼ up and down' },
   float: { name: 'Drifting', keys: 'WASD to thrust · mouse to look · Space up · C down · you keep drifting', touch: 'Left stick to thrust · drag to look · ▲ ▼ up and down' },

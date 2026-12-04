@@ -289,7 +289,11 @@ export class Explorer {
     this._move(X, this.vel, dt, radius);
     // keep clear of the ground under the visitor
     const clearance = radius * 1.6, h = X.solids.cast(this.pos, _n.set(0, -1, 0), clearance, this._hit2);
-    if (h && h.d < clearance) { this.pos.y += clearance - h.d; if (this.vel.y < 0) this.vel.y *= 0.3; }
+    if (h && h.d < clearance) {
+      this.pos.y += clearance - h.d; if (this.vel.y < 0) this.vel.y *= 0.3;
+      // flying down onto the ground (C held, nothing steep): touch down and walk
+      if (m === 'fly' && I.up < -0.5 && h.n.y > 0.6) this._land(A);
+    }
   }
 
   _walk(dt, A) {
@@ -303,7 +307,7 @@ export class Explorer {
     this.vel.x += (_v.x - this.vel.x) * (1 - Math.exp(-dt * k));
     this.vel.z += (_v.z - this.vel.z) * (1 - Math.exp(-dt * k));
     if ((I.jump || I.up > 0.5) && this.onGround) { this.vel.y = Math.sqrt(2 * g * eye * 0.7); this.onGround = false; }
-    this.vel.y -= g * dt;
+    this.vel.y = Math.max(this.vel.y - g * dt, -Math.max(12, X.cruise * 1.5));   // a long drop after landing from high up stays quick but sane
     // sideways: blocked at the knee (above a step) and at the head
     const radius = clamp(eye * 0.3, 0.06, 0.45);
     _n.set(this.vel.x, 0, this.vel.z);
@@ -363,13 +367,18 @@ export class Explorer {
   }
 
   // V: on foot, take to the air (and back down again); a walker is never kept from a portal the route reaches only by air
+  // V in a flying world: land, wherever there is ground below (the visitor drops onto it), and take off again
   _toggle(A) {
     const X = A.explore;
     if (this.mode === 'walk') this.mode = 'fly';
-    else if (this.mode === 'fly' && X.mode === 'walk') { this.mode = 'walk'; this.onGround = false; }
-    else return;
+    else if (this.mode === 'fly' && (X.mode === 'walk' || X.mode === 'fly')) {
+      if (!X.solids.cast(this.pos, _n.set(0, -1, 0), 400, this._hit2)) { this.events.edge('No ground below to land on'); return; }
+      this._land(A);
+      return;
+    } else return;
     this.events.enter(A, this.mode, X);
   }
+  _land(A) { this.mode = 'walk'; this.onGround = false; this.vel.x *= 0.5; this.vel.z *= 0.5; this.vel.y = Math.min(this.vel.y, 0); this.events.enter(A, this.mode, A.explore); }
 
   // the soft edge of the region: past 85% of the radius the visitor is eased back toward the route, and never past 115%
   _bounds(dt, A) {

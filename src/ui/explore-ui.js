@@ -23,12 +23,11 @@ export function setupExplore(engine, { toast, coarse, blocked }) {
   const showHelp = (ms = 7000) => {
     const info = MODE_INFO[X.mode] || MODE_INFO.fly;
     modeEl.querySelector('b').textContent = info.name;
-    const land = X.mode === 'fly' && engine.cur?.explore?.mode === 'walk' ? (coarse ? ' · ✈ to walk' : ' · V to walk') : '';
-    modeEl.querySelector('span').textContent = (coarse ? info.touch : info.keys) + land;
+    modeEl.querySelector('span').textContent = coarse ? info.touch : info.keys;
     modeEl.classList.add('show'); clearTimeout(helpTimer); helpTimer = setTimeout(() => modeEl.classList.remove('show'), ms);
     if (pad) pad.classList.toggle('flying', X.mode !== 'walk' && X.mode !== 'ride');
     if (pad) pad.classList.toggle('vehicle', engine.cur?.explore?.mode === 'ride');
-    if (pad) pad.classList.toggle('walker', engine.cur?.explore?.mode === 'walk');
+    if (pad) pad.classList.toggle('walker', engine.cur?.explore?.mode === 'walk' || engine.cur?.explore?.mode === 'fly');
   };
   X.events.enter = () => showHelp();
   X.events.blocked = () => toast('The portal is still opening onto the next world…', 2600);
