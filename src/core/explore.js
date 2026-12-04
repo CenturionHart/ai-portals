@@ -46,7 +46,7 @@ function collect(W) {
       if (pos && pos.count >= 3 && !(g.morphAttributes && Object.keys(g.morphAttributes).length) && mats.some(solidMaterial) && !(o.isInstancedMesh && o.count > 4000)) {
         if (!g.boundingSphere) g.computeBoundingSphere();
         const r = g.boundingSphere ? g.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() : Infinity;
-        if (Number.isFinite(r) && r < 2500 && pos.count < 4e6) out.push(o);
+        if (Number.isFinite(r) && r < 60000 && pos.count < 4e6) out.push(o);   // the ground of a big world can be several km across
       }
     }
     for (const c of o.children) walk(c);
@@ -126,6 +126,16 @@ export class Explorer {
       await slice();
     }
     X.solids = new Solids(list.filter((o) => o.geometry.boundsTree));
+    // a big mesh that is over the route (a dome of sky, a cloud deck drawn as a solid) is not something to stand on or bump into
+    const big = X.solids.list.filter((o) => o.geometry.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() >= 2500);
+    if (big.length) {
+      const over = new Map(big.map((o) => [o, 0])), one = new Solids([]);
+      for (let i = 1; i < 12; i++) {
+        path.posAtDist((i / 12) * L, _v);
+        for (const o of big) { one.list[0] = o; if (one.cast(_v, _w.set(0, 1, 0), 1e5, this._hit)) over.set(o, over.get(o) + 1); }
+      }
+      X.solids.list = X.solids.list.filter((o) => !(over.get(o) > 5));
+    }
     // the ground under the route: how high the route runs above it (the walker's eye height comes from it), and how much of
     // the route has ground under it at all
     const clear = []; let found = 0;
@@ -350,7 +360,8 @@ export class Explorer {
     const h = X.solids.cast(_w, _n.set(0, -1, 0), reach + step, this._hit);
     let floor = h ? _w.y - h.d : -Infinity;
     // where there is no ground (a world with no floor under part of its route): the route's own height, less the eye height
-    if (!h) { this._nearest(X, this.pos, true); floor = this._near.y - (X.clearance ?? eye); if (this.pos.y - eye > floor + reach) floor = -Infinity; }
+    // (only where there is nothing at all below: with ground further down, the visitor falls to it)
+    if (!h && !X.solids.cast(_w, _n.set(0, -1, 0), 2000, this._hit2)) { this._nearest(X, this.pos, true); floor = this._near.y - (X.clearance ?? eye); if (this.pos.y - eye > floor + reach) floor = -Infinity; }
     if (this.pos.y - eye <= floor + 1e-3 && this.vel.y <= 0) { this.pos.y = floor + eye; this.vel.y = 0; this.onGround = true; }
     else if (this.onGround && this.pos.y - eye - floor < step && this.vel.y <= 0) { this.pos.y = floor + eye; this.vel.y = 0; }
     else this.onGround = false;
@@ -388,7 +399,7 @@ export class Explorer {
     const X = A.explore;
     if (this.mode === 'walk') this.mode = 'fly';
     else if (this.mode === 'fly' && (X.mode === 'walk' || X.mode === 'fly')) {
-      if (!X.solids.cast(this.pos, _n.set(0, -1, 0), 400, this._hit2)) { this.events.edge('No ground below to land on'); return; }
+      if (!X.solids.cast(this.pos, _n.set(0, -1, 0), 1000, this._hit2)) { this.events.edge('No ground below to land on'); return; }
       this._land(A);
       return;
     } else return;
