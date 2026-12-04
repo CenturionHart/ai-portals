@@ -22,6 +22,7 @@ import { PLAYER } from '../kit/player.js';
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const UP = new THREE.Vector3(0, 1, 0);
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n = new THREE.Vector3(), _f = new THREE.Vector3(), _r = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
 const _m = new THREE.Matrix4(), _mi = new THREE.Matrix4(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion();
 const _sph = new THREE.Sphere(), _ray = new THREE.Ray();
 const SAMPLES = 240;
@@ -36,10 +37,10 @@ function solidMaterial(m) {
   return m && m.visible !== false && !m.transparent && m.depthWrite !== false && m.blending !== THREE.AdditiveBlending && m.side !== THREE.BackSide && !m.isShadowMaterial;
 }
 function collect(W) {
-  const out = [], skip = W.portal ? W.portal.group : null;
+  const out = [], skip = new Set([W.portal && W.portal.group, ...(W.xwarm || [])]);   // the portal, and the rides and companions that come along with the visitor (src/core/extras.js)
   W.scene.updateMatrixWorld(true);
   const walk = (o) => {
-    if (o === skip) return;
+    if (skip.has(o)) return;
     if (o.isMesh && !o.isSkinnedMesh && !o.isBatchedMesh) {
       const g = o.geometry, mats = Array.isArray(o.material) ? o.material : [o.material];
       const pos = g && g.attributes && g.attributes.position;
@@ -60,6 +61,30 @@ class Solids {
   constructor(list) {
     this.list = list; this.rc = new THREE.Raycaster(); this.rc.firstHitOnly = true; this.hits = [];
     this.inst = new THREE.Matrix4(); this.proxy = { matrixWorld: new THREE.Matrix4(), material: null };
+    this.was = new Map(); this.camWas = null; this.follow = new Map();
+  }
+  // Things a world carries along with the camera (the visitor's own boat, kite or cockpit, a sea that follows the eye) are
+  // not obstacles: they would stand in the visitor's way wherever they went. Each frame, a solid that has moved just as
+  // the camera did is counted, and after a few such frames it is set aside for good.
+  watch(cam) {
+    const c = cam.position;
+    if (this.camWas) {
+      const cx = c.x - this.camWas.x, cy = c.y - this.camWas.y, cz = c.z - this.camWas.z, cl = Math.hypot(cx, cy, cz);
+      if (cl > 0.02) {
+        let drop = false;
+        for (const o of this.list) {
+          const e = o.matrixWorld.elements, w = this.was.get(o);
+          if (w) {
+            const dx = e[12] - w[0] - cx, dy = e[13] - w[1] - cy, dz = e[14] - w[2] - cz;
+            if (Math.hypot(dx, dy, dz) < cl * 0.1) { const n = (this.follow.get(o) || 0) + 1; this.follow.set(o, n); if (n >= 3) drop = true; }
+            else this.follow.set(o, 0);
+          }
+        }
+        if (drop) this.list = this.list.filter((o) => (this.follow.get(o) || 0) < 3);
+      }
+    }
+    for (const o of this.list) { const e = o.matrixWorld.elements, w = this.was.get(o) || [0, 0, 0]; w[0] = e[12]; w[1] = e[13]; w[2] = e[14]; this.was.set(o, w); }
+    (this.camWas || (this.camWas = new THREE.Vector3())).copy(c);
   }
   cast(origin, dir, far, out = { d: 0, n: new THREE.Vector3() }) {
     const rc = this.rc; rc.set(origin, dir); rc.near = 0; rc.far = far;
@@ -126,6 +151,45 @@ export class Explorer {
       await slice();
     }
     X.solids = new Solids(list.filter((o) => o.geometry.boundsTree));
+    // what the ride's own route passes through (a painted sky in a doorway, a cloud bank, a veil, a sheet of glass, the
+    // plane of a picture it dives into) is passable: the visitor goes through wherever the ride went
+    {
+      const one = new Solids([]), S = X.samples, a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3();
+      const through = new Set();
+      for (const o of X.solids.list) {
+        one.list[0] = o;
+        for (let i = 0; i < SAMPLES && !through.has(o); i++) {
+          a.set(S[i * 3], S[i * 3 + 1], S[i * 3 + 2]); b.set(S[i * 3 + 3], S[i * 3 + 4], S[i * 3 + 5]);
+          const l = d.copy(b).sub(a).length(); if (l < 1e-4) continue; d.divideScalar(l);
+          if (one.cast(a, d, l, this._hit) || one.cast(b, d.negate(), l, this._hit)) through.add(o);
+        }
+      }
+      if (through.size) X.solids.list = X.solids.list.filter((o) => !through.has(o));
+      X.through = through.size;
+    }
+    // what the world itself carries along with the camera (its own boat, wings or cockpit): moved with a stand-in camera
+    // to two places, whatever moves just as far is set aside (and Solids.watch catches any that only start later)
+    try {
+      const up = W.world && W.world.update, cam = this.e.camera.clone(), at = [];
+      if (up) {
+        const run = (p) => { path.posAtDist(L * 0.5, cam.position); cam.position.add(p); path.tangentAtDist?.(L * 0.5, _w); cam.lookAt(_v.copy(cam.position).add(_w)); cam.updateMatrixWorld(true); up.call(W.world, 0, W.time || 0, cam, 0.5); W.scene.updateMatrixWorld(true); return X.solids.list.map((o) => [o.matrixWorld.elements[12], o.matrixWorld.elements[13], o.matrixWorld.elements[14]]); };
+        const a = run(_v.set(0, 0, 0)), b = run(_v2.set(17, 9, -13));
+        X.solids.list = X.solids.list.filter((o, i) => Math.hypot(b[i][0] - a[i][0] - 17, b[i][1] - a[i][1] - 9, b[i][2] - a[i][2] + 13) > 2);
+        // and what the world moves, opens or takes away as its story goes on (a gate that opens at one moment, a ship
+        // that sails off): with the story on its own clock, such a thing would hold the visitor up until its moment came
+        // round again, so it is not an obstacle either
+        const snap = () => X.solids.list.map((o) => { let v = true; for (let q = o; q; q = q.parent) if (!q.visible) { v = false; break; } return [v, ...o.matrixWorld.elements]; });
+        const at = (u) => { path.posAtDist(L * u, cam.position); path.tangentAtDist?.(L * u, _w); cam.lookAt(_v.copy(cam.position).add(_w)); cam.updateMatrixWorld(true); up.call(W.world, 0, W.time || 0, cam, u); W.scene.updateMatrixWorld(true); return snap(); };
+        const ref = at(0), moved = new Set();
+        for (const u of [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1]) {
+          const now = at(u);
+          X.solids.list.forEach((o, i) => { const r0 = ref[i], r1 = now[i]; if (r0[0] !== r1[0]) { moved.add(o); return; } for (let k = 1; k < 17; k++) if (Math.abs(r0[k] - r1[k]) > 1e-3 * (1 + Math.abs(r0[k]))) { moved.add(o); return; } });
+        }
+        X.moving = moved.size;
+        if (moved.size) X.solids.list = X.solids.list.filter((o) => !moved.has(o));
+        run(_v.set(0, 0, 0)); up.call(W.world, 0, W.time || 0, cam, 0);
+      }
+    } catch (e) { /* the world would not be moved this way: Solids.watch is left to find them */ }
     // a big mesh that is over the route (a dome of sky, a cloud deck drawn as a solid) is not something to stand on or bump into
     const big = X.solids.list.filter((o) => o.geometry.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() >= 2500);
     if (big.length) {
@@ -171,7 +235,7 @@ export class Explorer {
 
   // starting in world W: from the opening the visitor came through, or (the first world, or explore switched on) from the camera
   _enter(W, cam, camQuat) {
-    const X = W.explore; this.W = W; this.mode = X.mode; this.u = 0; this.reach = 0; this.clock = 0; this.onGround = false; this.blocked = 0;
+    const X = W.explore; this.W = W; this.mode = X.mode; this.u = 0; this.reach = 0; this.clock = 0; this.held = 0; this.told = false; this.onGround = false; this.blocked = 0;
     if (this.carry && this.carry.W !== W) this.carry = null;
     if (this.carry) {
       const c = this.carry; this.carry = null;
@@ -211,6 +275,7 @@ export class Explorer {
   // being made). Returns 'cross' when the visitor has gone through the opening and B is ready.
   step(dt, A, B, cam, camQuat) {
     if (this.W !== A || this.resync) this._enter(A, cam, camQuat);
+    A.explore.solids.watch(cam);
     const X = A.explore, I = this.input;
     // looking: the look gathered since the last frame
     this.yaw -= I.look.x; this.pitch = clamp(this.pitch - I.look.y, -1.45, 1.45); I.look.set(0, 0);
@@ -219,7 +284,13 @@ export class Explorer {
       if (I.toggle) { I.toggle = false; this._toggle(A); }
       const m = this.mode;
       if (m === 'ride') this._ride(dt, A);
-      else if (m === 'walk') this._walk(dt, A);
+      else if (m === 'walk') {
+        this._walk(dt, A);
+        // held up on foot (a wall too high to step, a ditch too deep to climb out of): say once how to get past it
+        const pushing = I.move.lengthSq() > 0.25, slow = Math.hypot(this.vel.x, this.vel.z) < this._top(X) * 0.1;
+        this.held = pushing && slow ? (this.held || 0) + dt : 0;
+        if (this.held > 2 && !this.told) { this.told = true; this.events.edge('Stuck? Press V to fly over it (✈ on touch)'); }
+      }
       else this._fly(dt, A);
       this._bounds(dt, A);
     }
@@ -247,7 +318,10 @@ export class Explorer {
     A.dist = clamp(L - this.toPortal, 0, L - 0.01);
     this.e.speed = this.vel.length();
     let crossed = false;
-    if (prev.z > 0 && loc.z <= 0 && P) {
+    // (or pressed up against its face: a portal set into a wall or a page has that wall right behind its opening, which
+    // would otherwise stop the visitor a hand's breadth short)
+    const face = P ? Math.min(1, P.hx * 0.2) : 0;
+    if (P && prev.z > 0 && (loc.z <= 0 || (loc.z < face && this.input.move.lengthSq() > 0.1 && prev.z - loc.z < 0.02))) {
       const hx = P.hx * 1.08, hy = P.hy * 1.08, low = this.mode === 'walk' || this.mode === 'ride' ? -Infinity : -hy;
       const inside = P.shape === 'circle' && this.mode !== 'walk' ? Math.hypot(loc.x, loc.y) < hx : Math.abs(loc.x) < hx && loc.y < hy && loc.y > low;
       if (inside) {

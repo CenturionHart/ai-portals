@@ -3,6 +3,7 @@
 // The registry already says what kind of place each world is (its media tags in src/worlds/index.js): air, open,
 // interior, tiny, water, underwater, space, snow, rail, cable. The mode follows from them:
 //   rail or cable      ride    the world is built around a vehicle on a line: drive it (and hop off with E)
+//   tiny and air       fly     flown at insect size: the visitor is the bee or the ladybird (V lands)
 //   interior or tiny   walk    rooms and small places (even where the ride flew), if there is ground to walk on
 //   air                fly     big worlds with height
 //   space              float   drifting with thrusters
@@ -41,6 +42,7 @@ export function modeFor(def, W, X) {
   let mode = o.mode;
   if (!mode) {
     if (m.has('rail') || m.has('cable')) mode = 'ride';
+    else if (m.has('tiny') && m.has('air')) mode = 'fly';   // flown at insect size (a bee, a ladybird): the visitor is the flier, and can land with V
     else if ((m.has('interior') || m.has('tiny')) && !m.has('space') && !m.has('underwater') && !m.has('water')) mode = 'walk';   // rooms and small places, even where the ride flew through them
     else if (m.has('air')) mode = 'fly';
     else if (m.has('space')) mode = 'float';
