@@ -157,6 +157,7 @@ export class Explorer {
       const one = new Solids([]), S = X.samples, a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3();
       const through = new Set();
       for (const o of X.solids.list) {
+        await slice();
         one.list[0] = o;
         for (let i = 0; i < SAMPLES && !through.has(o); i++) {
           a.set(S[i * 3], S[i * 3 + 1], S[i * 3 + 2]); b.set(S[i * 3 + 3], S[i * 3 + 4], S[i * 3 + 5]);
@@ -173,15 +174,17 @@ export class Explorer {
       const up = W.world && W.world.update, cam = this.e.camera.clone(), at = [];
       if (up) {
         const run = (p) => { path.posAtDist(L * 0.5, cam.position); cam.position.add(p); path.tangentAtDist?.(L * 0.5, _w); cam.lookAt(_v.copy(cam.position).add(_w)); cam.updateMatrixWorld(true); up.call(W.world, 0, W.time || 0, cam, 0.5); W.scene.updateMatrixWorld(true); return X.solids.list.map((o) => [o.matrixWorld.elements[12], o.matrixWorld.elements[13], o.matrixWorld.elements[14]]); };
-        const a = run(_v.set(0, 0, 0)), b = run(_v2.set(17, 9, -13));
+        const a = run(_v.set(0, 0, 0)); await slice(); const b = run(_v2.set(17, 9, -13));
         X.solids.list = X.solids.list.filter((o, i) => Math.hypot(b[i][0] - a[i][0] - 17, b[i][1] - a[i][1] - 9, b[i][2] - a[i][2] + 13) > 2);
         // and what the world moves, opens or takes away as its story goes on (a gate that opens at one moment, a ship
         // that sails off): with the story on its own clock, such a thing would hold the visitor up until its moment came
         // round again, so it is not an obstacle either
         const snap = () => X.solids.list.map((o) => { let v = true; for (let q = o; q; q = q.parent) if (!q.visible) { v = false; break; } return [v, ...o.matrixWorld.elements]; });
         const at = (u) => { path.posAtDist(L * u, cam.position); path.tangentAtDist?.(L * u, _w); cam.lookAt(_v.copy(cam.position).add(_w)); cam.updateMatrixWorld(true); up.call(W.world, 0, W.time || 0, cam, u); W.scene.updateMatrixWorld(true); return snap(); };
+        await slice();
         const ref = at(0), moved = new Set();
         for (const u of [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1]) {
+          await slice();
           const now = at(u);
           X.solids.list.forEach((o, i) => { const r0 = ref[i], r1 = now[i]; if (r0[0] !== r1[0]) { moved.add(o); return; } for (let k = 1; k < 17; k++) if (Math.abs(r0[k] - r1[k]) > 1e-3 * (1 + Math.abs(r0[k]))) { moved.add(o); return; } });
         }
