@@ -77,7 +77,7 @@ fs.writeFileSync(path.join(out, 'netlify.toml'), `[build]\n  publish = "."\n  co
 // a visitor is sent straight on to ?start=<id>. The pictures are the gallery's thumbnails (480 by 270) for now.
 // PORTALS_SITE: the address the tags name, when the site moves.
 {
-  const SITE = (process.env.PORTALS_SITE || 'https://portals-endless-worlds.netlify.app').replace(/\/$/, '');
+  const SITE = (process.env.PORTALS_SITE || 'https://cenportals.netlify.app').replace(/\/$/, '');
   if (fs.existsSync(path.join(root, 'og.jpg'))) fs.copyFileSync(path.join(root, 'og.jpg'), path.join(out, 'og.jpg')); else console.warn('og.jpg is missing: a pasted link will show no picture');
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const field = (line, k) => { const m = line.match(new RegExp('\\b' + k + ': ("(?:[^"\\\\]|\\\\.)*")')); return m ? JSON.parse(m[1]) : ''; };
