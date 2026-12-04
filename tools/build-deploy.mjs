@@ -18,6 +18,7 @@ const seen = new Set(), queue = ['src/main.js', ...worldFiles.map((f) => 'src/wo
 while (queue.length) {
   const rel = queue.pop(); if (seen.has(rel)) continue; seen.add(rel);
   const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  if (rel.startsWith('vendor/')) continue;   // a vendored bundle (three-mesh-bvh) imports only 'three'; its comments name files it does not ship
   for (const m of src.matchAll(/(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|import\s*['"]([^'"]+)['"]/g)) {
     const spec = m[1] || m[2] || m[3];
     if (spec.startsWith('.')) queue.push(path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));

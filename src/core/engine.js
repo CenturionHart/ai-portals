@@ -10,6 +10,7 @@ import { Extras } from './extras.js';
 import { StyleLens } from './style.js';
 import { Perf } from './perf.js';
 import { tierOf, poolOf, pickNext, tourNext, seriesNext, lastUnseen, firstWorld } from './pick.js';
+import { Explorer } from './explore.js';
 
 const { clamp, smoothstep, bell, makeRng, makeNoise, hashSeed } = core;
 const _p = new THREE.Vector3(), _a = new THREE.Vector3(), _d = new THREE.Vector3(), _t0 = new THREE.Vector3(), _t1 = new THREE.Vector3();
@@ -70,7 +71,9 @@ export class Engine {
   constructor(canvas, registry, opts = {}) {
     this.registry = registry;
     this.opts = opts;
-    this.settings = { speed: 1, strangeness: 0.5, paused: false, ride: 'auto', companion: 'auto', style: 'auto', styleStrength: 1, kinds: null, calmOnly: false, hour: 'any', order: 'new', camera: opts.camera === 'steady' ? 'steady' : 'sweeping' };
+    this.settings = { speed: 1, strangeness: 0.5, paused: false, ride: 'auto', companion: 'auto', style: 'auto', styleStrength: 1, kinds: null, calmOnly: false, hour: 'any', order: 'new', camera: opts.camera === 'steady' ? 'steady' : 'sweeping', explore: opts.explore !== false };
+    // Explore (explore.js): the visitor moves through each world and chooses when to cross; off, the original hands-off ride
+    this.explorer = new Explorer(this);
     this.calm = this.settings.camera === 'steady' ? 1 : 0;   // eases toward the setting, so a change mid-flight is a glide and not a jolt
     this.events = { world: () => {}, status: () => {}, quality: () => {} };
     const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, powerPreference: 'high-performance' });
@@ -292,6 +295,8 @@ export class Engine {
     W.drawIn = W.drawWithin != null && W.path.length > W.drawWithin ? (typeof W.portalSpec.drawIn === 'number' && isFinite(W.portalSpec.drawIn) ? Math.max(0, Math.min(14, W.portalSpec.drawIn)) : Math.max(1, Math.min(14, W.drawWithin * 0.25))) : 0;
     W.media = world.media || def.media || ['air'];
     this._fit(W.scene);
+    // the world's solids, region and way of travelling for Explore (not the antechamber, which keeps its drift)
+    if (!def.antechamber && !this.opts.freeze) { phase('explore'); try { await this.explorer.prepare(W, () => this._yield()); } catch (e) { console.warn('explore', def.id, e); } finally { phase(''); } }
     try { await this.extras.prepare(W, this.cur); } catch (e) { console.warn('extras', e); }
     try { if (!def.antechamber) await this.style.prepare(W); } catch (e) { console.warn('style', e); }   // no art style in the antechamber, not even one chosen by name (it says ride, companion and style 'none' itself; only this one is not the world's to refuse)
     await this._frame();
@@ -823,7 +828,12 @@ export class Engine {
     if (!cross) this.time += dt;
     const L = A.path.length, B = this.next && this.next.ready ? this.next : null;
 
-    if (!frozen && !cross) {
+    const X = !frozen && this.settings.explore && this.explorer.can(A);
+    if (X && !cross) {
+      // EXPLORE: the visitor moves; A.dist becomes the route's length less their distance to the portal, so everything the
+      // engine reads from it (the reveal, the blend, the near plane, the loading budget) follows how close they are
+      if (this.explorer.step(dt, A, B, this.camera, this.camQuat) === 'cross' && B) { this._swap(); return this.frame(raw, dt); }
+    } else if (!frozen && !cross) {
       let target = (L / A.duration) * this.settings.speed * (this.boost ? (this.gentle ? 2 : 5) : 1);   // hurrying to the portal is gentler on a gentle flight
       if (A.pace) target *= A.pace(A.dist / L);
       const remaining = L - A.dist;
@@ -849,12 +859,15 @@ export class Engine {
       if (!B && A.dist > L - 1) A.dist = L - 1;
     }
 
-    const cam = this.camera, u = clamp(A.dist / L, 0, 1), remaining = L - A.dist;
+    const cam = this.camera, u = X ? this.explorer.u : clamp(A.dist / L, 0, 1), remaining = L - A.dist;
     const calmTo = this.settings.camera === 'steady' || this.settings.calmOnly ? 1 : 0;   // a calm journey always flies with the steady camera
     this.calm = frozen ? calmTo : this.calm + clamp(calmTo - this.calm, -raw * 0.7, raw * 0.7);
-    this._pose(A, A.dist, cam.position, _q);
-    if (!this.camInit || frozen) { this.camQuat.copy(_q); this.camInit = true; }
-    else { this.arrived += dt; this._turn(this.camQuat, _q, dt); }
+    if (X) { this.explorer.pose(A, cam, this.camQuat, cam.position, this.camQuat); this.camInit = true; this.arrived += dt; }
+    else {
+      this._pose(A, A.dist, cam.position, _q);
+      if (!this.camInit || frozen) { this.camQuat.copy(_q); this.camInit = true; }
+      else { this.arrived += dt; this._turn(this.camQuat, _q, dt); }
+    }
     cam.quaternion.copy(this.camQuat);
 
     // a feed world shows the next world itself, so its opening is open as soon as there is a next world
@@ -917,7 +930,7 @@ export class Engine {
     // world (a feed world's is drawn below, before the world itself; another world's was drawn last frame)
     if (A.view.used) { const V = A.view; V.set(B && (A.feed || A.shown === B) ? this._feedBuf(A).texture : null); if (B) V.gain.copy(A.portal._shared.uGain.value); }
     A.time += dt;
-    A.flight.rate = frozen || A.def.antechamber ? 1 : this.speed / Math.max(1e-6, (L / A.duration) * (A.pace ? A.pace(u) : 1));   // ctx.flight
+    A.flight.rate = frozen || A.def.antechamber || X ? 1 : this.speed / Math.max(1e-6, (L / A.duration) * (A.pace ? A.pace(u) : 1));   // ctx.flight
     // ON A PAUSE the world, the ride and the companion are not updated: they stand as they were last drawn. (A step of
     // nought is how the still page asks for a settled picture, and much code answers it by letting every eased value jump
     // to its target: on a pause that showed as wheels, smoke, flocks and lights hopping in the first paused frame.)
@@ -1007,7 +1020,15 @@ export class Engine {
     this.events.quality(this.tier, this.qualitySetting);
   }
   // hurry to the next portal (the viewer still never steers)
-  skip() { if (this.next && this.next.ready) this.boost = 1; }
+  skip() { if (this.next && this.next.ready && !(this.settings.explore && this.explorer.can(this.cur))) this.boost = 1; }
+  // Explore on or off. Off, the ride takes up from the furthest point of the route the visitor reached; on, the visitor
+  // starts where the camera is.
+  setExplore(on) {
+    on = !!on; if (on === this.settings.explore) return;
+    this.settings.explore = on; const A = this.cur;
+    if (on) this.explorer.resync = true;
+    else if (A && this.explorer.can(A)) { A.dist = this.explorer.u * A.path.length; this.speed = (A.path.length / A.duration) * this.settings.speed * 0.5; this.explorer.W = null; }
+  }
 
   // adaptive resolution and, on 'auto', the step down a level (the rules are in quality.js)
   _adapt(raw) {

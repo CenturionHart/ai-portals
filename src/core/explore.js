@@ -1,0 +1,382 @@
+// Explore: the visitor travels each world themselves and chooses when to go through its portal.
+//
+// Every world was built around a flight path (path), with its exit portal at the end of that path. Explore keeps all
+// of that and changes who moves the camera:
+//   - each world gets a way of travelling (a mode) that fits it: flight for big open worlds and skies, walking for
+//     interiors and small worlds, swimming under water, drifting in space, and driving the vehicle on worlds built
+//     around a train, tram or cable car (src/core/explore-modes.js picks it; a table there overrides it per world)
+//   - the worlds are dressed most richly near their path, so the visitor roams a soft region around it: past its
+//     edge they are eased back, never stopped dead
+//   - solid things stop the visitor: a ray test against the world's own meshes (three-mesh-bvh, built while the
+//     world loads), for the ground under a walker and for whatever lies in the way of any mode
+//   - a world that tells a story along its path (most do, through the u they are handed in update) is handed the
+//     furthest point of the path the visitor has reached, so its story still unfolds as they move toward the portal
+//   - the portal is crossed by moving through its opening, whenever the visitor likes
+// The engine (engine.js) asks step() to move the visitor each frame and pose() for the camera; everything else
+// (the portal's picture, the blend of the two worlds' colours, the crossing itself) is the engine's as before.
+import * as THREE from 'three';
+import { MeshBVH } from '../../vendor/three-mesh-bvh/index.module.js';
+import { modeFor, MODE_INFO } from './explore-modes.js';
+
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const UP = new THREE.Vector3(0, 1, 0);
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n = new THREE.Vector3(), _f = new THREE.Vector3(), _r = new THREE.Vector3();
+const _m = new THREE.Matrix4(), _mi = new THREE.Matrix4(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion();
+const _sph = new THREE.Sphere(), _ray = new THREE.Ray();
+const SAMPLES = 240;
+
+// ---------- what is solid ----------
+// A mesh is solid when at least one of its materials draws as an opaque surface. Glows, beams, mist, water skins and
+// other see-through layers are not; nor are sky domes (seen only from inside) and anything larger than a few km.
+function solidMaterial(m) {
+  return m && m.visible !== false && !m.transparent && m.depthWrite !== false && m.blending !== THREE.AdditiveBlending && m.side !== THREE.BackSide && !m.isShadowMaterial;
+}
+function collect(W) {
+  const out = [], skip = W.portal ? W.portal.group : null;
+  W.scene.updateMatrixWorld(true);
+  const walk = (o) => {
+    if (o === skip) return;
+    if (o.isMesh && !o.isSkinnedMesh && !o.isBatchedMesh) {
+      const g = o.geometry, mats = Array.isArray(o.material) ? o.material : [o.material];
+      const pos = g && g.attributes && g.attributes.position;
+      if (pos && pos.count >= 3 && !(g.morphAttributes && Object.keys(g.morphAttributes).length) && mats.some(solidMaterial) && !(o.isInstancedMesh && o.count > 4000)) {
+        if (!g.boundingSphere) g.computeBoundingSphere();
+        const r = g.boundingSphere ? g.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() : Infinity;
+        if (Number.isFinite(r) && r < 2500 && pos.count < 4e6) out.push(o);
+      }
+    }
+    for (const c of o.children) walk(c);
+  };
+  walk(W.scene);
+  return out;
+}
+
+// One ray against every solid of the world. Returns the nearest hit as { d, n } (distance, world normal) or null.
+class Solids {
+  constructor(list) {
+    this.list = list; this.rc = new THREE.Raycaster(); this.rc.firstHitOnly = true; this.hits = [];
+    this.inst = new THREE.Matrix4(); this.proxy = { matrixWorld: new THREE.Matrix4(), material: null };
+  }
+  cast(origin, dir, far, out = { d: 0, n: new THREE.Vector3() }) {
+    const rc = this.rc; rc.set(origin, dir); rc.near = 0; rc.far = far;
+    let best = Infinity, bo = null, bm = null, bf = null;
+    for (const o of this.list) {
+      if (!o.visible || !o.parent) continue;
+      const bt = o.geometry.boundsTree; if (!bt) continue;
+      const g = o.geometry;
+      if (o.isInstancedMesh) {
+        // each instance in turn, first by its bounding sphere
+        const P = this.proxy; P.material = o.material;
+        for (let i = 0, n = o.count; i < n; i++) {
+          o.getMatrixAt(i, this.inst); P.matrixWorld.multiplyMatrices(o.matrixWorld, this.inst);
+          _sph.copy(g.boundingSphere).applyMatrix4(P.matrixWorld);
+          if (!rc.ray.intersectsSphere(_sph) || rc.ray.distanceSqToPoint(_sph.center) > _sph.radius * _sph.radius) continue;
+          if (_sph.center.distanceTo(origin) - _sph.radius > Math.min(far, best)) continue;
+          this.hits.length = 0; bt.raycastObject3D(P, rc, this.hits);
+          const h = this.hits[0];
+          if (h && h.distance < best) { best = h.distance; bf = h.face; bm = (bm || new THREE.Matrix4()).copy(P.matrixWorld); bo = o; }
+        }
+      } else {
+        _sph.copy(g.boundingSphere).applyMatrix4(o.matrixWorld);
+        if (_sph.center.distanceTo(origin) - _sph.radius > Math.min(far, best)) continue;
+        if (!rc.ray.intersectsSphere(_sph)) continue;
+        this.hits.length = 0; bt.raycastObject3D(o, rc, this.hits);
+        const h = this.hits[0];
+        if (h && h.distance < best) { best = h.distance; bf = h.face; bm = (bm || new THREE.Matrix4()).copy(o.matrixWorld); bo = o; }
+      }
+    }
+    if (!bo || !(best <= far)) return null;
+    out.d = best;
+    if (bf && bf.normal) { out.n.copy(bf.normal).transformDirection(bm); if (out.n.dot(dir) > 0) out.n.negate(); }
+    else out.n.copy(dir).negate();
+    return out;
+  }
+}
+
+// ---------- the explorer ----------
+export class Explorer {
+  constructor(engine) {
+    this.e = engine;
+    this.W = null; this.u = 0; this.mode = 'fly';
+    this.pos = new THREE.Vector3(); this.vel = new THREE.Vector3(); this.yaw = 0; this.pitch = 0;
+    this.input = { move: new THREE.Vector2(), up: 0, sprint: false, slow: false, look: new THREE.Vector2(), jump: false, hop: false };
+    this.onGround = false; this.carry = null; this.resync = false; this.blocked = 0; this.toPortal = Infinity;
+    this.events = { enter: () => {}, blocked: () => {}, edge: () => {} };
+    this._hit = { d: 0, n: new THREE.Vector3() }; this._hit2 = { d: 0, n: new THREE.Vector3() };
+    this._safe = new THREE.Vector3(); this._portalLocal = new THREE.Vector3(); this._prevLocal = new THREE.Vector3();
+  }
+
+  can(W) { return !!(W && W.explore && !W.def.antechamber); }
+
+  // While a world loads (engine._load, before its shaders are warmed): its solids, its path's samples, its way of travelling
+  // and the size of its region. Each solid's ray structure is built in its own slice of time.
+  async prepare(W, slice) {
+    const t0 = performance.now(), path = W.path, L = path.length, X = { samples: new Float32Array((SAMPLES + 1) * 3) };
+    for (let i = 0; i <= SAMPLES; i++) { path.posAtDist((i / SAMPLES) * L, _v); X.samples[i * 3] = _v.x; X.samples[i * 3 + 1] = _v.y; X.samples[i * 3 + 2] = _v.z; }
+    const list = collect(W), built = new Set();
+    for (const o of list) {
+      const g = o.geometry; if (built.has(g) || g.boundsTree) { built.add(g); continue; }
+      const tb = performance.now();
+      try { g.boundsTree = new MeshBVH(g, { indirect: true, maxLeafSize: 12 }); built.add(g); } catch (e) { /* this one is left out */ }
+      X.longest = Math.max(X.longest || 0, Math.round(performance.now() - tb));
+      await slice();
+    }
+    X.solids = new Solids(list.filter((o) => o.geometry.boundsTree));
+    // the ground under the route: how high the route runs above it (the walker's eye height comes from it), and how much of
+    // the route has ground under it at all
+    const clear = []; let found = 0;
+    for (let i = 1; i < 12; i++) {
+      path.posAtDist((i / 12) * L, _v);
+      const h = X.solids.cast(_v, _w.set(0, -1, 0), 400, this._hit);
+      if (h) { found++; clear.push(h.d); }
+    }
+    clear.sort((a, b) => a - b);
+    X.clearance = clear.length ? clear[clear.length >> 1] : null;
+    X.groundShare = found / 11;
+    X.cruise = clamp(L / Math.max(1, W.duration), 0.5, 120);
+    const pick = modeFor(W.def, W, X);
+    X.mode = pick.mode; X.radius = pick.radius; X.speed = pick.speed;
+    X.eye = clamp(pick.eye ?? (X.clearance != null ? X.clearance : 1.7), 0.08, 1.8);
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i <= SAMPLES; i++) { const y = X.samples[i * 3 + 1]; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    X.minY = minY; X.maxY = maxY;
+    X.ms = Math.round(performance.now() - t0);
+    W.explore = X;
+  }
+
+  // the nearest of the path's samples to p: sets this._near (point) and returns [index, distance]
+  _nearest(X, p, flat) {
+    const s = X.samples; let best = Infinity, bi = 0;
+    for (let i = 0; i <= SAMPLES; i++) {
+      const dx = s[i * 3] - p.x, dy = flat ? 0 : s[i * 3 + 1] - p.y, dz = s[i * 3 + 2] - p.z, d = dx * dx + dy * dy + dz * dz;
+      if (d < best) { best = d; bi = i; }
+    }
+    (this._near || (this._near = new THREE.Vector3())).set(s[bi * 3], s[bi * 3 + 1], s[bi * 3 + 2]);
+    return [bi, Math.sqrt(best)];
+  }
+
+  // starting in world W: from the opening the visitor came through, or (the first world, or explore switched on) from the camera
+  _enter(W, cam, camQuat) {
+    const X = W.explore; this.W = W; this.mode = X.mode; this.u = 0; this.onGround = false; this.blocked = 0;
+    if (this.carry && this.carry.W !== W) this.carry = null;
+    if (this.carry) {
+      const c = this.carry; this.carry = null;
+      // through the opening: the same place in the new world's entry, kept inside the opening and never below its foot
+      const hx = c.hx;
+      _v.copy(c.local); _v.z = Math.min(_v.z, 0);
+      _v.x = clamp(_v.x, -hx, hx); _v.y = clamp(_v.y, -1, hx);
+      this.pos.copy(_v).applyMatrix4(W.entry);
+      this.vel.copy(c.vel).applyQuaternion(c.turn);
+      _e.setFromQuaternion(camQuat, 'YXZ'); this.yaw = _e.y; this.pitch = _e.x;
+    } else {
+      if (this.resync) this.pos.copy(cam.position); else W.path.posAtDist(Math.max(0, W.dist), this.pos);
+      this.vel.set(0, 0, 0);
+      _e.setFromQuaternion(camQuat, 'YXZ'); this.yaw = _e.y; this.pitch = clamp(_e.x, -1.4, 1.4);
+    }
+    this.resync = false;
+    if (this.mode === 'ride') { this.rideDist = Math.max(0, this._nearest(X, this.pos)[0] / SAMPLES * W.path.length); this.vel.set(0, 0, 0); }
+    // a fast world's speed is not carried into a slow one
+    const top = this._top(X); if (this.vel.length() > top) this.vel.setLength(top);
+    this._safe.copy(this.pos);
+    this._local(W, this.pos, this._prevLocal);
+    this.events.enter(W, this.mode, X);
+  }
+
+  _top(X) {
+    const s = this.input.sprint ? 2.6 : this.input.slow ? 0.35 : 1;
+    switch (this.mode) {
+      case 'walk': return Math.max(0.6, X.eye * 2.2, X.cruise * 0.35) * X.speed * s;
+      case 'swim': return X.cruise * 0.55 * X.speed * s;
+      case 'float': return X.cruise * 0.8 * X.speed * s;
+      default: return X.cruise * X.speed * s;
+    }
+  }
+  _local(W, p, out) { return out.copy(p).applyMatrix4(W.exitInv); }
+
+  // Moves the visitor one step of dt in world A (the world on screen), B the next world (or null while it is still
+  // being made). Returns 'cross' when the visitor has gone through the opening and B is ready.
+  step(dt, A, B, cam, camQuat) {
+    if (this.W !== A || this.resync) this._enter(A, cam, camQuat);
+    const X = A.explore, I = this.input;
+    // looking: the look gathered since the last frame
+    this.yaw -= I.look.x; this.pitch = clamp(this.pitch - I.look.y, -1.45, 1.45); I.look.set(0, 0);
+    if (dt > 0) {
+      if (I.hop) { I.hop = false; this._hop(A); }
+      const m = this.mode;
+      if (m === 'ride') this._ride(dt, A);
+      else if (m === 'walk') this._walk(dt, A);
+      else this._fly(dt, A);
+      this._bounds(dt, A);
+    }
+    I.jump = false;
+    // how far along the route the visitor has come (only ever forward: the world's story does not run backwards)
+    const [i] = this._nearest(X, this.pos, false);
+    this.u = Math.max(this.u, i / SAMPLES);
+    // the opening: crossed from its front, inside its outline (a walker or swimmer below it may go in under it too, since
+    // a route usually meets its portal some way above the ground)
+    const P = A.portal, loc = this._local(A, this.pos, this._portalLocal), prev = this._prevLocal;
+    const L = A.path.length;
+    this.toPortal = this.pos.distanceTo(A.path.end);
+    A.dist = clamp(L - this.toPortal, 0, L - 0.01);
+    this.e.speed = this.vel.length();
+    let crossed = false;
+    if (prev.z > 0 && loc.z <= 0 && P) {
+      const hx = P.hx * 1.08, hy = P.hy * 1.08, low = this.mode === 'walk' || this.mode === 'ride' ? -Infinity : -hy;
+      const inside = P.shape === 'circle' && this.mode !== 'walk' ? Math.hypot(loc.x, loc.y) < hx : Math.abs(loc.x) < hx && loc.y < hy && loc.y > low;
+      if (inside) {
+        if (B) crossed = true;
+        else {
+          // not ready yet: the opening holds the visitor at its face
+          loc.z = 0.05; this.pos.copy(loc).applyMatrix4(A.exit); this.vel.multiplyScalar(0.2);
+          if (!this.blocked) this.events.blocked(); this.blocked = 1;
+        }
+      }
+    }
+    if (crossed) {
+      this.carry = { local: loc.clone(), vel: this.vel.clone(), turn: new THREE.Quaternion(), hx: P.hx, W: B };
+      _m.multiplyMatrices(B.entry, A.exitInv); _m.decompose(_v, this.carry.turn, _w);
+      prev.set(0, 0, 1);
+      return 'cross';
+    }
+    prev.copy(loc);
+    return null;
+  }
+
+  pose(A, cam, camQuat, outPos, outQuat) {
+    if (this.W !== A) this._enter(A, cam, camQuat);
+    outPos.copy(this.pos);
+    _e.set(this.pitch, this.yaw, 0, 'YXZ'); outQuat.setFromEuler(_e);
+  }
+
+  // where the visitor faces: forward with the pitch (fly) or flat (walk); right is always flat
+  _dirs(flat) {
+    _f.set(0, 0, -1).applyEuler(_e.set(flat ? 0 : this.pitch, this.yaw, 0, 'YXZ'));
+    _r.set(1, 0, 0).applyEuler(_e.set(0, this.yaw, 0, 'YXZ'));
+  }
+
+  // moves by v * dt, sliding along whatever is in the way; radius: how close to a surface the visitor may come
+  _move(X, v, dt, radius) {
+    let len = v.length() * dt; if (len < 1e-6) return;
+    _w.copy(v).normalize();
+    for (let k = 0; k < 3 && len > 1e-6; k++) {
+      const h = X.solids.cast(this.pos, _w, len + radius, this._hit);
+      if (!h) { this.pos.addScaledVector(_w, len); return; }
+      const go = Math.max(0, h.d - radius); this.pos.addScaledVector(_w, go); len -= go;
+      // slide: the rest of the move and the velocity both lose their part into the surface
+      const into = v.dot(h.n); if (into < 0) v.addScaledVector(h.n, -into);
+      _w.addScaledVector(h.n, -_w.dot(h.n)); const l = _w.length(); if (l < 1e-4) return; _w.multiplyScalar(1 / l);
+      len *= l * 0.9;
+    }
+  }
+
+  _fly(dt, A) {
+    const X = A.explore, I = this.input, m = this.mode, top = this._top(X);
+    this._dirs(false);
+    _v.set(0, 0, 0).addScaledVector(_f, I.move.y).addScaledVector(_r, I.move.x).addScaledVector(UP, I.up);
+    if (_v.lengthSq() > 1) _v.normalize();
+    _v.multiplyScalar(top);
+    if (m === 'float') {
+      // drifting: thrust adds to the drift, which dies away only slowly
+      this.vel.addScaledVector(_v, dt * 0.9); this.vel.multiplyScalar(Math.exp(-dt * (_v.lengthSq() > 0 ? 0.25 : 0.6)));
+      if (this.vel.length() > top * 1.2) this.vel.setLength(top * 1.2);
+    } else {
+      const k = m === 'swim' ? 1.6 : 2.8;
+      this.vel.lerp(_v, 1 - Math.exp(-dt * k));
+      if (m === 'swim') this.vel.y += Math.sin(this.e.time * 0.9) * 0.02 * X.cruise * dt;   // a slow bob
+    }
+    const radius = clamp(X.cruise * 0.12, 0.25, 3);
+    this._move(X, this.vel, dt, radius);
+    // keep clear of the ground under the visitor
+    const clearance = radius * 1.6, h = X.solids.cast(this.pos, _n.set(0, -1, 0), clearance, this._hit2);
+    if (h && h.d < clearance) { this.pos.y += clearance - h.d; if (this.vel.y < 0) this.vel.y *= 0.3; }
+  }
+
+  _walk(dt, A) {
+    const X = A.explore, I = this.input, eye = X.eye, top = this._top(X);
+    const g = 9.8 * clamp(eye / 1.6, 0.25, 1.2), step = eye * 0.35;
+    this._dirs(true);
+    _v.set(0, 0, 0).addScaledVector(_f, I.move.y).addScaledVector(_r, I.move.x);
+    if (_v.lengthSq() > 1) _v.normalize();
+    _v.multiplyScalar(top);
+    const k = this.onGround ? 10 : 1.5;
+    this.vel.x += (_v.x - this.vel.x) * (1 - Math.exp(-dt * k));
+    this.vel.z += (_v.z - this.vel.z) * (1 - Math.exp(-dt * k));
+    if ((I.jump || I.up > 0.5) && this.onGround) { this.vel.y = Math.sqrt(2 * g * eye * 0.7); this.onGround = false; }
+    this.vel.y -= g * dt;
+    // sideways: blocked at the knee (above a step) and at the head
+    const radius = clamp(eye * 0.3, 0.06, 0.45);
+    _n.set(this.vel.x, 0, this.vel.z);
+    if (_n.lengthSq() > 1e-8) {
+      const y0 = this.pos.y, bx = this.pos.x, bz = this.pos.z;
+      this.pos.y = y0 - eye + step + radius;
+      this._move(X, _n, dt, radius);
+      this.pos.y = y0;
+      // the head must be free too
+      const dx = this.pos.x - bx, dz = this.pos.z - bz, l = Math.hypot(dx, dz);
+      this.pos.x = bx; this.pos.z = bz;
+      if (l > 1e-6) {
+        _n.set(dx / l, 0, dz / l);
+        const h = X.solids.cast(this.pos, _n, l + radius, this._hit2);
+        const go = h ? Math.max(0, h.d - radius) : l;
+        this.pos.x += _n.x * go; this.pos.z += _n.z * go;
+      }
+      this.vel.x = (this.pos.x - bx) / dt; this.vel.z = (this.pos.z - bz) / dt;
+    }
+    // up and down: the ground under the visitor, stepped onto and followed down a slope
+    this.pos.y += this.vel.y * dt;
+    const reach = eye + step + Math.max(0, -this.vel.y * dt) + (this.onGround ? step : 0);
+    _w.set(this.pos.x, this.pos.y + step, this.pos.z);
+    const h = X.solids.cast(_w, _n.set(0, -1, 0), reach + step, this._hit);
+    let floor = h ? _w.y - h.d : -Infinity;
+    // where there is no ground (a world with no floor under part of its route): the route's own height, less the eye height
+    if (!h) { this._nearest(X, this.pos, true); floor = this._near.y - (X.clearance ?? eye); if (this.pos.y - eye > floor + reach) floor = -Infinity; }
+    if (this.pos.y - eye <= floor + 1e-3 && this.vel.y <= 0) { this.pos.y = floor + eye; this.vel.y = 0; this.onGround = true; }
+    else if (this.onGround && this.pos.y - eye - floor < step && this.vel.y <= 0) { this.pos.y = floor + eye; this.vel.y = 0; }
+    else this.onGround = false;
+    // the ceiling
+    if (this.vel.y > 0) { const c = X.solids.cast(this.pos, _n.set(0, 1, 0), radius + this.vel.y * dt, this._hit2); if (c) this.vel.y = 0; }
+    if (this.onGround) this._safe.copy(this.pos);
+    // fallen out of the world: back to the last firm ground
+    if (this.pos.y < X.minY - 300) { this.pos.copy(this._safe); this.vel.set(0, 0, 0); }
+  }
+
+  // on the vehicle: the throttle moves it along its line, the visitor looks where they like
+  _ride(dt, A) {
+    const X = A.explore, I = this.input, L = A.path.length;
+    const target = I.move.y * X.cruise * X.speed * (I.sprint ? 2.2 : 1);
+    this.rideV = (this.rideV || 0) + (target - (this.rideV || 0)) * (1 - Math.exp(-dt * 1.2));
+    this.rideDist = clamp(this.rideDist + this.rideV * dt, 0, L + 2);
+    A.path.posAtDist(this.rideDist, _v);
+    this.vel.copy(_v).sub(this.pos).divideScalar(Math.max(dt, 1e-4));
+    this.pos.copy(_v);
+  }
+
+  // E: off the vehicle (on foot where there is ground under the route, else in flight), or back on where it passes close
+  _hop(A) {
+    const X = A.explore;
+    if (this.mode === 'ride') { this.mode = X.groundShare > 0.6 && X.clearance != null && X.clearance < 25 ? 'walk' : 'fly'; this.rideV = 0; this.events.enter(A, this.mode, X); return; }
+    if (X.mode !== 'ride') return;
+    const [i, d] = this._nearest(X, this.pos, false);
+    if (d < Math.max(4, X.cruise * 0.6)) { this.mode = 'ride'; this.rideDist = (i / SAMPLES) * A.path.length; this.rideV = 0; this.vel.set(0, 0, 0); this.events.enter(A, this.mode, X); }
+    else this.events.edge('Get closer to the line to climb back on');
+  }
+
+  // the soft edge of the region: past 85% of the radius the visitor is eased back toward the route, and never past 115%
+  _bounds(dt, A) {
+    if (this.mode === 'ride') return;
+    const X = A.explore, R = X.radius, flat = this.mode === 'walk';
+    const [, d] = this._nearest(X, this.pos, flat);
+    const soft = R * 0.85;
+    if (d > soft) {
+      _v.copy(this._near).sub(this.pos); if (flat) _v.y = 0; _v.normalize();
+      const over = d - soft;
+      this.pos.addScaledVector(_v, Math.min(over, over * dt * 3 + (d > R * 1.15 ? d - R * 1.15 : 0)));
+      const into = this.vel.dot(_v); if (into < 0) this.vel.addScaledVector(_v, -into * Math.min(1, dt * 4));
+      if (!this._edgeSaid) { this._edgeSaid = true; this.events.edge('The world thins out here'); setTimeout(() => (this._edgeSaid = false), 8000); }
+    }
+    // a ceiling over flying worlds, a little above the highest point of the route plus the radius
+    if (!flat) { const top = X.maxY + R * 0.7; if (this.pos.y > top) { this.pos.y += (top - this.pos.y) * Math.min(1, dt * 3); if (this.vel.y > 0) this.vel.y *= 0.5; } }
+  }
+
+  info() { return MODE_INFO[this.mode]; }
+}
