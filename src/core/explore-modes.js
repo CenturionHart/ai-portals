@@ -3,10 +3,12 @@
 // The registry already says what kind of place each world is (its media tags in src/worlds/index.js): air, open,
 // interior, tiny, water, underwater, space, snow, rail, cable. The mode follows from them:
 //   rail or cable      ride    the world is built around a vehicle on a line: drive it (and hop off with E)
+//   interior or tiny   walk    rooms and small places (even where the ride flew), if there is ground to walk on
+//   air                fly     big worlds with height
 //   space              float   drifting with thrusters
 //   underwater         swim
-//   air                fly     big worlds with height
-//   interior, tiny, open or snow, without air
+//   water              fly     a voyage over open water, skimming it
+//   interior, tiny, open or snow
 //                      walk    on foot, with gravity, eye height taken from how high the route runs above the ground
 //   (none)             fly
 // A world chosen for walking that has no ground under most of its route is flown instead.
@@ -22,7 +24,7 @@ export const OVERRIDES = {
 
 export const MODE_INFO = {
   fly: { name: 'Flying', keys: 'WASD to fly · mouse to look · Space up · C down · Shift faster', touch: 'Left stick to fly · drag to look · ▲ ▼ up and down' },
-  walk: { name: 'On foot', keys: 'WASD to walk · mouse to look · Space to jump · Shift to run', touch: 'Left stick to walk · drag to look · ▲ to jump' },
+  walk: { name: 'On foot', keys: 'WASD to walk · mouse to look · Space to jump · Shift to run · V to fly', touch: 'Left stick to walk · drag to look · ▲ to jump · ✈ to fly' },
   swim: { name: 'Swimming', keys: 'WASD to swim · mouse to look · Space up · C down · Shift faster', touch: 'Left stick to swim · drag to look · ▲ ▼ up and down' },
   float: { name: 'Drifting', keys: 'WASD to thrust · mouse to look · Space up · C down · you keep drifting', touch: 'Left stick to thrust · drag to look · ▲ ▼ up and down' },
   ride: { name: 'Riding', keys: 'W ahead · S back · mouse to look · E to hop off', touch: 'Stick up to go ahead, down to go back · drag to look · E to hop off' },
@@ -37,9 +39,11 @@ export function modeFor(def, W, X) {
   let mode = o.mode;
   if (!mode) {
     if (m.has('rail') || m.has('cable')) mode = 'ride';
+    else if ((m.has('interior') || m.has('tiny')) && !m.has('space') && !m.has('underwater') && !m.has('water')) mode = 'walk';   // rooms and small places, even where the ride flew through them
+    else if (m.has('air')) mode = 'fly';
     else if (m.has('space')) mode = 'float';
     else if (m.has('underwater')) mode = 'swim';
-    else if (m.has('air')) mode = 'fly';
+    else if (m.has('water')) mode = 'fly';   // a voyage on open water: skimming over it, not walking on it
     else if (m.has('interior') || m.has('tiny') || m.has('open') || m.has('snow')) mode = 'walk';
     else mode = 'fly';
     // walking needs ground: under most of the route, and not too far below it

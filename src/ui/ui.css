@@ -216,3 +216,5 @@ body:not(.explore) #xpad, #xhud:not(.on) ~ #xpad { display: none; }
 #xpad .b-hop { bottom: calc(214px + env(safe-area-inset-bottom, 0px)); display: none; }
 #xpad.vehicle .b-hop { display: block; }
 #xpad:not(.flying) .b-down { display: none; }
+#xpad .b-air { bottom: calc(86px + env(safe-area-inset-bottom, 0px)); right: calc(84px + env(safe-area-inset-right, 0px)); display: none; }
+#xpad.walker .b-air { display: block; }

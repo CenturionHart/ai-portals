@@ -27,6 +27,7 @@ This is an adapted version of Portals. The original is a hands-off ride; here yo
 | Space / C | Up and down when flying, swimming or drifting; Space jumps on foot |
 | Shift | Faster |
 | E | Hop off a vehicle, or back on near its line |
+| V | On foot: take to the air, and back down again |
 | T | Switch between Explore and the hands-off Ride |
 | ? | Show the controls for this world again |
 | M | Sound on or off (S while riding) |

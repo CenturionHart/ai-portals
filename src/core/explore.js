@@ -99,7 +99,7 @@ export class Explorer {
     this.e = engine;
     this.W = null; this.u = 0; this.mode = 'fly';
     this.pos = new THREE.Vector3(); this.vel = new THREE.Vector3(); this.yaw = 0; this.pitch = 0;
-    this.input = { move: new THREE.Vector2(), up: 0, sprint: false, slow: false, look: new THREE.Vector2(), jump: false, hop: false };
+    this.input = { move: new THREE.Vector2(), up: 0, sprint: false, slow: false, look: new THREE.Vector2(), jump: false, hop: false, toggle: false };
     this.onGround = false; this.carry = null; this.resync = false; this.blocked = 0; this.toPortal = Infinity;
     this.events = { enter: () => {}, blocked: () => {}, edge: () => {} };
     this._hit = { d: 0, n: new THREE.Vector3() }; this._hit2 = { d: 0, n: new THREE.Vector3() };
@@ -202,6 +202,7 @@ export class Explorer {
     this.yaw -= I.look.x; this.pitch = clamp(this.pitch - I.look.y, -1.45, 1.45); I.look.set(0, 0);
     if (dt > 0) {
       if (I.hop) { I.hop = false; this._hop(A); }
+      if (I.toggle) { I.toggle = false; this._toggle(A); }
       const m = this.mode;
       if (m === 'ride') this._ride(dt, A);
       else if (m === 'walk') this._walk(dt, A);
@@ -359,6 +360,15 @@ export class Explorer {
     const [i, d] = this._nearest(X, this.pos, false);
     if (d < Math.max(4, X.cruise * 0.6)) { this.mode = 'ride'; this.rideDist = (i / SAMPLES) * A.path.length; this.rideV = 0; this.vel.set(0, 0, 0); this.events.enter(A, this.mode, X); }
     else this.events.edge('Get closer to the line to climb back on');
+  }
+
+  // V: on foot, take to the air (and back down again); a walker is never kept from a portal the route reaches only by air
+  _toggle(A) {
+    const X = A.explore;
+    if (this.mode === 'walk') this.mode = 'fly';
+    else if (this.mode === 'fly' && X.mode === 'walk') { this.mode = 'walk'; this.onGround = false; }
+    else return;
+    this.events.enter(A, this.mode, X);
   }
 
   // the soft edge of the region: past 85% of the radius the visitor is eased back toward the route, and never past 115%

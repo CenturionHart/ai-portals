@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { MODE_INFO } from '../core/explore-modes.js';
 
-const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyC', 'ShiftLeft', 'ShiftRight', 'KeyE', 'KeyQ', 'ControlLeft', 'ControlRight']);
+const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyC', 'ShiftLeft', 'ShiftRight', 'KeyE', 'KeyV', 'KeyQ', 'ControlLeft', 'ControlRight']);
 const _v = new THREE.Vector3();
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
@@ -23,10 +23,12 @@ export function setupExplore(engine, { toast, coarse, blocked }) {
   const showHelp = (ms = 7000) => {
     const info = MODE_INFO[X.mode] || MODE_INFO.fly;
     modeEl.querySelector('b').textContent = info.name;
-    modeEl.querySelector('span').textContent = coarse ? info.touch : info.keys;
+    const land = X.mode === 'fly' && engine.cur?.explore?.mode === 'walk' ? (coarse ? ' · ✈ to walk' : ' · V to walk') : '';
+    modeEl.querySelector('span').textContent = (coarse ? info.touch : info.keys) + land;
     modeEl.classList.add('show'); clearTimeout(helpTimer); helpTimer = setTimeout(() => modeEl.classList.remove('show'), ms);
     if (pad) pad.classList.toggle('flying', X.mode !== 'walk' && X.mode !== 'ride');
     if (pad) pad.classList.toggle('vehicle', engine.cur?.explore?.mode === 'ride');
+    if (pad) pad.classList.toggle('walker', engine.cur?.explore?.mode === 'walk');
   };
   X.events.enter = () => showHelp();
   X.events.blocked = () => toast('The portal is still opening onto the next world…', 2600);
@@ -72,6 +74,7 @@ export function setupExplore(engine, { toast, coarse, blocked }) {
     e.preventDefault();
     if (e.code === 'Space' && !e.repeat) I.jump = true;
     if (e.code === 'KeyE' && !e.repeat) I.hop = true;
+    if (e.code === 'KeyV' && !e.repeat) I.toggle = true;
     down.add(e.code); apply();
   });
   window.addEventListener('keyup', (e) => { down.delete(e.code); apply(); });
@@ -96,7 +99,7 @@ export function setupExplore(engine, { toast, coarse, blocked }) {
   let pad = null, touchMove = null, touchUp = 0;
   if (coarse) {
     pad = document.createElement('div'); pad.id = 'xpad';
-    pad.innerHTML = '<div class="stick"><div class="knob"></div></div><button class="b-up" aria-label="Up">▲</button><button class="b-down" aria-label="Down">▼</button><button class="b-hop" aria-label="Hop on or off">E</button><button class="b-fast" aria-label="Faster">»</button>';
+    pad.innerHTML = '<div class="stick"><div class="knob"></div></div><button class="b-up" aria-label="Up">▲</button><button class="b-down" aria-label="Down">▼</button><button class="b-hop" aria-label="Hop on or off">E</button><button class="b-fast" aria-label="Faster">»</button><button class="b-air" aria-label="Fly or walk">✈</button>';
     document.body.appendChild(pad);
     const stick = pad.querySelector('.stick'), knob = pad.querySelector('.knob');
     const R = 56; let stickId = null, lookId = null, sx = 0, sy = 0, lx = 0, ly = 0, moved = 0;
@@ -132,6 +135,7 @@ export function setupExplore(engine, { toast, coarse, blocked }) {
     hold('.b-up', () => { touchUp = 1; I.jump = true; I.up = 1; }, () => { touchUp = 0; I.up = 0; });
     hold('.b-down', () => { touchUp = -1; I.up = -1; }, () => { touchUp = 0; I.up = 0; });
     hold('.b-hop', () => { I.hop = true; }, () => {});
+    hold('.b-air', () => { I.toggle = true; }, () => {});
     hold('.b-fast', () => { I.sprint = !I.sprint; pad.querySelector('.b-fast').classList.toggle('on', I.sprint); }, () => {});
   }
 
