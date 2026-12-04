@@ -17,6 +17,7 @@
 import * as THREE from 'three';
 import { MeshBVH } from '../../vendor/three-mesh-bvh/index.module.js';
 import { modeFor, MODE_INFO } from './explore-modes.js';
+import { PLAYER } from '../kit/player.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const UP = new THREE.Vector3(0, 1, 0);
@@ -24,6 +25,9 @@ const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n = new THREE.Vector3
 const _m = new THREE.Matrix4(), _mi = new THREE.Matrix4(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion();
 const _sph = new THREE.Sphere(), _ray = new THREE.Ray();
 const SAMPLES = 240;
+// The world's own clock runs this many times slower than the ride did: unhurried, as a place goes about its day
+const CLOCK_SLOW = 1.3;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // ---------- what is solid ----------
 // A mesh is solid when at least one of its materials draws as an opaque surface. Glows, beams, mist, water skins and
@@ -135,7 +139,7 @@ export class Explorer {
     X.groundShare = found / 11;
     X.cruise = clamp(L / Math.max(1, W.duration), 0.5, 120);
     const pick = modeFor(W.def, W, X);
-    X.mode = pick.mode; X.radius = pick.radius; X.speed = pick.speed;
+    X.mode = pick.mode; X.radius = pick.radius; X.speed = pick.speed; X.clock = pick.clock;
     X.eye = clamp(pick.eye ?? (X.clearance != null ? X.clearance : 1.7), 0.08, 1.8);
     let minY = Infinity, maxY = -Infinity;
     for (let i = 0; i <= SAMPLES; i++) { const y = X.samples[i * 3 + 1]; if (y < minY) minY = y; if (y > maxY) maxY = y; }
@@ -157,7 +161,7 @@ export class Explorer {
 
   // starting in world W: from the opening the visitor came through, or (the first world, or explore switched on) from the camera
   _enter(W, cam, camQuat) {
-    const X = W.explore; this.W = W; this.mode = X.mode; this.u = 0; this.onGround = false; this.blocked = 0;
+    const X = W.explore; this.W = W; this.mode = X.mode; this.u = 0; this.reach = 0; this.clock = 0; this.onGround = false; this.blocked = 0;
     if (this.carry && this.carry.W !== W) this.carry = null;
     if (this.carry) {
       const c = this.carry; this.carry = null;
@@ -210,9 +214,21 @@ export class Explorer {
       this._bounds(dt, A);
     }
     I.jump = false;
-    // how far along the route the visitor has come (only ever forward: the world's story does not run backwards)
-    const [i] = this._nearest(X, this.pos, false);
-    this.u = Math.max(this.u, i / SAMPLES);
+    // how far along the route the visitor has come (reach only ever goes forward)
+    const [i] = this._nearest(X, this.pos, false), here = i / SAMPLES;
+    this.reach = Math.max(this.reach, here);
+    // THE WORLD'S OWN TIME. A world animates its creatures, people and events by u, the point of its route the ride had
+    // reached. Here u runs on the world's own clock instead, at its own pace and over and over, whatever the visitor does,
+    // so flocks cross, crowds move and events come round on their own. Two exceptions: on a vehicle the world is told where
+    // the vehicle is (it draws it there), and near the portal it is told where the visitor is, so whatever a world stages
+    // at its portal (a gate that opens, a light that comes up) is there as they arrive.
+    if (dt > 0) { this.clock += dt * (A.pace ? A.pace(this.clock) : 1) / (Math.max(5, A.duration) * CLOCK_SLOW); if (this.clock >= 1) this.clock -= 1; }
+    if (X.clock === 'player') this.u = this.reach;
+    else if (this.mode === 'ride') this.u = clamp(this.rideDist / A.path.length, 0, 1);
+    else { const w = smooth(0.8, 0.95, here); this.u = this.clock + (here - this.clock) * w; }
+    // creatures keep their distance from the visitor (src/kit/player.js): further in a big world than in a small one
+    PLAYER.pos.value.copy(this.pos);
+    PLAYER.flee.value.set(this.mode === 'walk' ? Math.max(2.5, X.eye * 4) : clamp(X.cruise * 0.7, 4, 30), 0.9);
     // the opening: crossed from its front, inside its outline (a walker or swimmer below it may go in under it too, since
     // a route usually meets its portal some way above the ground)
     const P = A.portal, loc = this._local(A, this.pos, this._portalLocal), prev = this._prevLocal;

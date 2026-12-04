@@ -1,5 +1,6 @@
 // Fauna kit internals: light, routes, geometry builder and the shared creature shader.
 import * as THREE from 'three';
+import { PLAYER } from '../player.js';
 
 export const col = (c) => (c && c.isColor ? c.clone() : Array.isArray(c) ? new THREE.Color(c[0], c[1], c[2]) : new THREE.Color(c));
 export const v3 = (p, d) => (p ? (p.isVector3 ? p.clone() : new THREE.Vector3(p[0], p[1], p[2])) : d ? d.clone() : new THREE.Vector3());
@@ -597,7 +598,7 @@ attribute vec4 aAnim; attribute vec3 aPivot; attribute float aGlow;
 attribute vec4 iA; attribute vec4 iB; attribute vec3 iTint;
 #endif
 uniform float uTime, uPhase, uQ, uEps, uSpineK, uBank, uScale, uVis; uniform vec2 uNear;
-uniform vec3 uGlowColor; uniform vec4 uGlowAnim;
+uniform vec3 uGlowColor; uniform vec4 uGlowAnim; uniform vec3 uPlayer; uniform vec2 uFlee;
 varying vec3 vColor, vN, vWorld, vEmit; varying float vThin; varying vec3 vLocal;
 float gThin = 0.; vec3 gEmit = vec3(0.); float gFade = 1.; float gYaw = 0.;
 `;
@@ -620,6 +621,20 @@ void frameAt(float q, out vec3 P, out vec3 F, out vec3 X, out vec3 U){
   #endif
   P = a;
 }
+// Explore (src/kit/player.js): where the visitor comes within uFlee.x of a creature (at the centre P of its frame), the creature
+// gives way, away from them and a little upward (along the ground for upright ones), so it never stands in the visitor's path
+vec3 giveWay(vec3 P){
+  vec3 c = (modelMatrix * vec4(P, 1.)).xyz, d = c - uPlayer; float l = length(d);
+  if(uFlee.y <= 0. || l >= uFlee.x) return vec3(0.);
+  vec3 dir = l > 1e-3 ? d / l : vec3(0., 0., 1.);
+  #ifdef UPRIGHT
+  dir.y = 0.; dir = length(dir) > 1e-3 ? normalize(dir) : vec3(0., 0., 1.);
+  #else
+  dir = normalize(dir + vec3(0., .35, 0.));
+  #endif
+  float k = 1. - l / uFlee.x;
+  return dir * uFlee.x * uFlee.y * k * k * (3. - 2. * k);
+}
 void main(){
   vec3 p = position, n = normal;
   vColor = color;
@@ -635,18 +650,19 @@ void main(){
   #endif
   p *= sc;
   float q = uQ; vec3 P, F, X, U;
+  vec3 gw = vec3(0.);
   #ifdef SPINE
-  vec3 P0 = traj(q);
+  vec3 P0 = traj(q); gw = giveWay(P0);
   p *= gFade * uVis * smoothstep(uNear.x, uNear.y, distance(cameraPosition, (modelMatrix * vec4(P0, 1.)).xyz));
   q += p.z * uSpineK; frameAt(q, P, F, X, U);
   vec3 w = P + X * p.x + U * p.y;
   #else
-  frameAt(q, P, F, X, U);
+  frameAt(q, P, F, X, U); gw = giveWay(P);
   gFade *= uVis * smoothstep(uNear.x, uNear.y, distance(cameraPosition, (modelMatrix * vec4(P, 1.)).xyz));
   vec3 w = P + (X * p.x + U * p.y + F * p.z) * gFade;
   #endif
   vec3 nn = X * n.x + U * n.y + F * n.z;
-  vec4 wp = modelMatrix * vec4(w, 1.);
+  vec4 wp = modelMatrix * vec4(w, 1.); wp.xyz += gw;
   vWorld = wp.xyz; vN = normalize(mat3(modelMatrix) * nn); vEmit = gEmit; vThin = gThin;
   vec4 mvPosition = viewMatrix * wp;
   gl_Position = projectionMatrix * mvPosition;
@@ -696,6 +712,7 @@ export function creatureMaterial(s) {
     uGlowColor: { value: col(s.glow ?? '#000000') }, uGlowAnim: { value: new THREE.Vector4(...(s.glowAnim || [1, 0, 1, 0])) },
     uRim: { value: s.rim ?? 0.25 }, uSpec: { value: s.spec ?? 0 }, uShine: { value: s.shine ?? 24 }, uTrans: { value: s.trans ?? 0 }, uOpacity: { value: s.opacity ?? 1 }, uCaustics: { value: s.caustics ?? 0 }, uVivid: { value: s.vivid ?? 0 }, uThinAlpha: { value: s.thinAlpha ?? 1 }, uBack: { value: s.back ?? 0.9 }, uFill: { value: s.fill ?? 0.13 },
     ...(s.route ? s.route.uniforms : {}), ...(s.uniforms || {}),
+    uPlayer: PLAYER.pos, uFlee: PLAYER.flee,   // shared, not copied: Explore moves the visitor once for every creature
   };
   const defines = {};
   if (s.instanced) defines.INSTANCED = 1;

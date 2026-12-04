@@ -11,6 +11,7 @@ import { StyleLens } from './style.js';
 import { Perf } from './perf.js';
 import { tierOf, poolOf, pickNext, tourNext, seriesNext, lastUnseen, firstWorld } from './pick.js';
 import { Explorer } from './explore.js';
+import { PLAYER } from '../kit/player.js';
 
 const { clamp, smoothstep, bell, makeRng, makeNoise, hashSeed } = core;
 const _p = new THREE.Vector3(), _a = new THREE.Vector3(), _d = new THREE.Vector3(), _t0 = new THREE.Vector3(), _t1 = new THREE.Vector3();
@@ -834,6 +835,7 @@ export class Engine {
       // engine reads from it (the reveal, the blend, the near plane, the loading budget) follows how close they are
       if (this.explorer.step(dt, A, B, this.camera, this.camQuat) === 'cross' && B) { this._swap(); return this.frame(raw, dt); }
     } else if (!frozen && !cross) {
+      PLAYER.flee.value.y = 0;   // on the ride nothing gives way
       let target = (L / A.duration) * this.settings.speed * (this.boost ? (this.gentle ? 2 : 5) : 1);   // hurrying to the portal is gentler on a gentle flight
       if (A.pace) target *= A.pace(A.dist / L);
       const remaining = L - A.dist;
@@ -1027,7 +1029,7 @@ export class Engine {
     on = !!on; if (on === this.settings.explore) return;
     this.settings.explore = on; const A = this.cur;
     if (on) this.explorer.resync = true;
-    else if (A && this.explorer.can(A)) { A.dist = this.explorer.u * A.path.length; this.speed = (A.path.length / A.duration) * this.settings.speed * 0.5; this.explorer.W = null; }
+    else if (A && this.explorer.can(A)) { A.dist = this.explorer.reach * A.path.length; this.speed = (A.path.length / A.duration) * this.settings.speed * 0.5; this.explorer.W = null; }
   }
 
   // adaptive resolution and, on 'auto', the step down a level (the rules are in quality.js)

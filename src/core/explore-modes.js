@@ -18,6 +18,8 @@
 //   radius  metres the visitor may roam from the route
 //   speed   a factor on the mode's usual speed
 //   eye     a walker's eye height in metres
+//   clock   'player' to keep the world's story tied to how far along its route the visitor is (the ride's way), for a world
+//           whose events must not come round on their own
 export const OVERRIDES = {
   // e.g. 'attic-railway': { mode: 'walk', radius: 30 },
 };
@@ -50,5 +52,5 @@ export function modeFor(def, W, X) {
     if (mode === 'walk' && !(X.groundShare >= 0.6 && X.clearance != null && X.clearance < 25)) mode = 'fly';
   }
   const radius = o.radius ?? (mode === 'walk' ? clamp(L * 0.2, 14, 90) : mode === 'ride' ? clamp(L * 0.25, 20, 150) : clamp(L * 0.3, 40, 260));
-  return { mode, radius, speed: o.speed ?? 1, eye: o.eye };
+  return { mode, radius, speed: o.speed ?? 1, eye: o.eye, clock: o.clock };
 }
