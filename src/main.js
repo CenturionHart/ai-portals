@@ -4,6 +4,7 @@ const WORLDS = REGISTRY.WORLDS, SUITES = REGISTRY.SUITES || [];   // a tree whos
 import { RIDES, COMPANIONS, STYLES } from './extras.js';
 import { QUALITY_NAMES, gpuName } from './core/quality.js';
 import { setupAtlas } from './ui/atlas.js';
+import { setupExplore } from './ui/explore-ui.js';
 import { flown, readTour, readSuite, worldLink, suiteLink, journeyLink, copyText, captioned, byline, loadHearts, saveHearts, openAbout, ABOUT_READY } from './ui/share.js';
 
 const q = new URLSearchParams(location.search);
@@ -41,6 +42,9 @@ async function boot() {
 
   const engine = new Engine($('view'), defs, {
     seed: q.has('session') ? num('session') : undefined, seen,
+    // Explore (src/core/explore.js): the visitor travels each world and crosses its portal when they choose; ?explore=0, or
+    // Ride chosen in the options, is the original hands-off flight
+    explore: q.has('explore') ? q.get('explore') !== '0' : saved.explore !== false,
     tourHours: journey ? journey.hours : null,   // the hour a journey names for a step (design/suites.json hours), ahead of the viewer's own Hour while it lasts
     tour: journey ? journey.tour.slice() : readTour(q, defs),   // a journey link's worlds (?tour=id1,id2,...), flown in that order before the picker takes over; its first is the opening world (readTour puts it in ?start=)
     fixedSeed: q.has('seed') ? num('seed') : undefined,
@@ -242,8 +246,13 @@ async function boot() {
   bSound.onclick = sound;
   // ---------- more options ----------
   let cameraSet = saved.cameraSet === true || saved.camera === 'steady';   // true once the visitor chose a camera themselves (reduced motion wins over a camera that was only saved along with another option)
-  const save = () => { try { localStorage.setItem('portals.settings', JSON.stringify({ ride: engine.settings.ride, companion: engine.settings.companion, style: engine.settings.style, hour: engine.settings.hour, camera: engine.settings.camera, cameraSet, speed: engine.settings.speed, order: engine.settings.order, calm: engine.settings.calmOnly, kinds: engine.settings.kinds ? [...engine.settings.kinds] : [], quality: engine.qualitySetting, autoTier, titles: $('c-titles').checked, caption: $('c-caption').checked })); } catch (e) {} };
+  const save = () => { try { localStorage.setItem('portals.settings', JSON.stringify({ ride: engine.settings.ride, companion: engine.settings.companion, style: engine.settings.style, hour: engine.settings.hour, camera: engine.settings.camera, cameraSet, speed: engine.settings.speed, order: engine.settings.order, calm: engine.settings.calmOnly, kinds: engine.settings.kinds ? [...engine.settings.kinds] : [], quality: engine.qualitySetting, autoTier, explore: engine.settings.explore, titles: $('c-titles').checked, caption: $('c-caption').checked })); } catch (e) {} };
   const toast = (msg, ms = 2200) => { let t = $('toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); } t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms); };
+  // Explore's controls and its words on screen; T switches between Explore and the hands-off Ride
+  const xui = setupExplore(engine, { toast, coarse });
+  const sTravel = $('s-travel');
+  const setTravel = (on, say) => { xui.set(on); sTravel.value = on ? 'explore' : 'ride'; save(); if (say) toast(on ? 'Explore: travel the world yourself' : 'Ride: the hands-off flight', 2400); };
+  sTravel.value = engine.settings.explore ? 'explore' : 'ride'; sTravel.onchange = (e) => setTravel(e.target.value === 'explore');
   const fill = (sel, list, key, none) => {
     sel.innerHTML = ''; const add = (v, label) => { const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o); };
     add('auto', 'Surprise me'); add('off', none); for (const d of list) add(d.id, d.name);
@@ -419,7 +428,7 @@ async function boot() {
   // the controls show on any movement and fade when left alone (they wait longer while the options are open)
   let idle = 0;
   const rest = () => { clearTimeout(idle); document.body.classList.remove('active'); document.body.classList.add('idle'); shareMenu(false); };
-  function wake() { document.body.classList.add('active'); document.body.classList.remove('idle'); clearTimeout(idle); idle = setTimeout(rest, q.has('idle') ? num('idle') * 1000 : !$('panel').hidden ? 25000 : !share.hidden ? 12000 : coarse ? 5000 : 3200); }
+  function wake() { if (document.pointerLockElement) return; document.body.classList.add('active'); document.body.classList.remove('idle'); clearTimeout(idle); idle = setTimeout(rest, q.has('idle') ? num('idle') * 1000 : !$('panel').hidden ? 25000 : !share.hidden ? 12000 : coarse ? 5000 : 3200); }
   // on a touch screen a tap on the picture shows the controls and a second tap puts them away
   let tapWasActive = false;
   $('view').addEventListener('pointerdown', (e) => { tapWasActive = e.pointerType !== 'mouse' && document.body.classList.contains('active'); shareMenu(false); });   // a press on the picture puts the share menu away
@@ -428,6 +437,7 @@ async function boot() {
   if (engine.mobile && window.innerHeight > window.innerWidth * 1.15) setTimeout(() => { if (window.innerHeight > window.innerWidth * 1.15 && !engine.gentle) toast('Turn your phone sideways for a wider view', 5200); }, 6000);
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;   // the browser's own shortcuts (reload, copy) are not ours
+    if (xui.owns(e)) return;   // moving and looking, while Explore is on (src/ui/explore-ui.js)
     if (atlas.isOpen()) { if (e.key === 'Escape' || e.key === 'i' || e.key === 'I') atlas.close(); return; }
     // a key pressed in a menu, a box or a text field is that control's own: space ticks the box, a letter finds an entry in
     // the menu. A slider keeps only its arrows, so that space still pauses after the pace has been dragged.
@@ -439,13 +449,16 @@ async function boot() {
     else if (e.key === 'h' || e.key === 'H') heart();
     else if (e.code === 'Space') { e.preventDefault(); setPaused(!engine.settings.paused); }
     else if (e.key === 'f' || e.key === 'F') full();
-    else if (e.key === 's' || e.key === 'S') sound();
+    else if (e.key === 's' || e.key === 'S' || e.key === 'm' || e.key === 'M') sound();
+    else if ((e.key === 't' || e.key === 'T') && !e.repeat) setTravel(!engine.settings.explore, true);
+    else if (e.key === '?' || e.key === '/') xui.help();
+    else if (e.key === 'k' || e.key === 'K') setPaused(!engine.settings.paused);
     else if (e.key === 'p' || e.key === 'P') photo();
     else if (e.key === 'o' || e.key === 'O') more();
     else if (e.key === 'c' || e.key === 'C' || e.key === 'g' || e.key === 'G') setCamera(engine.settings.camera === 'steady' ? 'sweeping' : 'steady', true);
     else if (e.key === 'r' || e.key === 'R') report();
     else if (e.code === 'ArrowRight') engine.skip();
-    else if (e.key === 'd' || e.key === 'D') { const d = $('debug'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
+    else if (e.key === 'd' || e.key === 'D' || e.code === 'Backquote') { const d = $('debug'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
   });
   if (q.has('debug')) $('debug').style.display = 'block';
   setInterval(() => { const d = $('debug'); if (d.style.display === 'block') d.textContent = JSON.stringify(engine.stats, null, 1); window.__stats = engine.stats; }, 500);

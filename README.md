@@ -10,6 +10,34 @@ This repository is the code behind that site as of November 9, 2026: release s8f
 - **Two worlds run at once,** the one on screen and the one behind the portal, so a crossing has no cut and no fade.
 - **Static site, no backend.** three.js is the only library the site loads, and what the build produces is plain static files. Nothing leaves the browser: no account, no server, no tracking. Worlds seen, favorites and settings are kept in the browser's own storage.
 
+## This version: Explore
+
+This is an adapted version of Portals. The original is a hands-off ride; here you travel each world yourself and go through its portal when you choose. It is built on [emollick/ai-portals](https://github.com/emollick/ai-portals) (release s8f) under the same license, CC BY-NC-SA 4.0. The changes from the original:
+
+- **Explore** (`src/core/explore.js`, `src/core/explore-modes.js`, `src/ui/explore-ui.js`): each world is travelled in a way that fits it, chosen from the kind of place it is: **flying** in big worlds with height, **walking** in interiors and small worlds, **swimming** under water, **drifting** in space, and **driving the vehicle** (with a hop off) in worlds built around a train, tram or cable car. A table in `explore-modes.js` overrides the choice for any one world.
+- Solid things stop you: rays are tested against each world's own meshes, using [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) (MIT, in `vendor/three-mesh-bvh`).
+- Not everything solid is in the way: your own boat, basket or wings (whatever rides along with the camera), anything the original ride flew through (a painted sky in a doorway, a cloud bank), and anything the world moves as its story goes on (a gate that opens, a ship that sails) let you pass, so the portal can always be reached. Pressed up against a portal set into a wall, you go through.
+- Every world is dressed most richly near its original flight path, so you roam a region around that path with a soft edge that eases you back.
+- A marker shows where the portal is.
+- Worlds live on their own time: their animals, people and events play out on a clock that runs whether or not you move, looping gently, and only as you come up to the portal do they settle into the moment the ride reached there. A world can ask to keep its story tied to your progress instead (`clock: 'player'` in `explore-modes.js`).
+- The kit's birds, fish, herds, insects and sea creatures (`src/kit/fauna`) notice you and give way as you come close (`src/kit/player.js`).
+- The original ride is still there: press T, or choose Travel: Ride in the options.
+
+| Key (Explore) | What it does |
+|---|---|
+| W A S D or arrows | Move |
+| Mouse | Look (click the picture to hold the pointer, Esc to let it go) |
+| Space / C | Up and down when flying, swimming or drifting; Space jumps on foot |
+| Shift | Faster |
+| E | Hop off a vehicle, or back on near its line |
+| V | Land and walk, or take to the air again (in flying and walking worlds); flying down onto the ground with C also lands |
+| T | Switch between Explore and the hands-off Ride |
+| ? | Show the controls for this world again |
+| M | Sound on or off (S while riding) |
+| K | Pause |
+
+On a phone or tablet: a stick appears under your left thumb, drag anywhere else to look, and buttons on the right go up, down and faster.
+
 ## Quick start
 
 [Node](https://nodejs.org) 18 or later, and nothing else.
