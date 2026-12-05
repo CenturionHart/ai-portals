@@ -21,6 +21,7 @@ This is an adapted version of Portals. The original is a hands-off ride; here yo
 - A marker shows where the portal is.
 - Worlds live on their own time: their animals, people and events play out on a clock that runs whether or not you move, looping gently, and only as you come up to the portal do they settle into the moment the ride reached there. A world can ask to keep its story tied to your progress instead (`clock: 'player'` in `explore-modes.js`).
 - The kit's birds, fish, herds, insects and sea creatures (`src/kit/fauna`) notice you and give way as you come close (`src/kit/player.js`).
+- Three new worlds made for exploring: **Where the Horses Run** (a golden steppe on foot), **The Gorge of a Hundred Falls** (flown) and **The Blue Hole** (swum), built from the same kit as the rest.
 - The original ride is still there: press T, or choose Travel: Ride in the options.
 
 | Key (Explore) | What it does |
